@@ -2,6 +2,8 @@ package de.mgbb.autoteamlevelup;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -13,7 +15,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-public final class AutoTeamLevelUp extends JavaPlugin {
+public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.event.Listener {
 
     private final Map<UUID, Boolean> processingTeams = new ConcurrentHashMap<>();
     private BukkitTask checkTask;
@@ -22,6 +24,7 @@ public final class AutoTeamLevelUp extends JavaPlugin {
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        getServer().getPluginManager().registerEvents(this, this);
         Plugin betterTeams = Bukkit.getPluginManager().getPlugin("BetterTeams");
         if (betterTeams == null || !betterTeams.isEnabled()) {
             getLogger().severe("BetterTeams was not found or is disabled. Disabling MGBB-AutoTeamLevelUp.");
@@ -95,7 +98,14 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 if (nextLevel == null) break;
 
                 if ((Boolean) invoke(nextLevel, "isScoreCost")) break;
-                double levelXpCost = ((Number) invoke(nextLevel, "getCostValue")).doubleValue();
+                int targetLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
+                double configuredCost = getConfig().getDouble("level-costs." + targetLevel, -1.0D);
+                if (!Double.isFinite(configuredCost) || configuredCost <= 0 || configuredCost > Integer.MAX_VALUE) {
+                    getLogger().warning("Missing or invalid configured XP price for level " + targetLevel
+                            + " (team " + invoke(team, "getName") + "). Stopping.");
+                    break;
+                }
+                double levelXpCost = configuredCost;
                 if (!Double.isFinite(levelXpCost) || levelXpCost <= 0) {
                     getLogger().warning("Invalid XP price for level " + (oldLevel + 1)
                             + " of team " + invoke(team, "getName") + ". Stopping.");
@@ -160,6 +170,39 @@ public final class AutoTeamLevelUp extends JavaPlugin {
             exception.printStackTrace();
         } finally {
             processingTeams.remove(teamId);
+        }
+    }
+
+    /**
+     * Overrides BetterTeams' rank-up event price with this plugin's configurable
+     * per-level XP price. BetterTeams then performs the actual money deduction,
+     * level update, and post-level-up event as usual.
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onBetterTeamsLevelUp(org.bukkit.event.Event event) {
+        if (!event.getClass().getName().equals("com.booksaw.betterTeams.customEvents.LevelupTeamEvent")) {
+            return;
+        }
+        try {
+            int targetLevel = ((Number) event.getClass().getMethod("getNewLevel").invoke(event)).intValue();
+            double configuredCost = getConfig().getDouble("level-costs." + targetLevel, -1.0D);
+            if (!Double.isFinite(configuredCost) || configuredCost <= 0 || configuredCost > Integer.MAX_VALUE) {
+                getLogger().warning("Blocked BetterTeams rank-up because level-costs." + targetLevel
+                        + " is missing or invalid in config.yml.");
+                event.getClass().getMethod("setCancelled", boolean.class).invoke(event, true);
+                return;
+            }
+            event.getClass().getMethod("setCost", int.class).invoke(event, (int) Math.round(configuredCost));
+            event.getClass().getMethod("setScore", boolean.class).invoke(event, false);
+        } catch (NoSuchMethodException ignored) {
+            // Not a BetterTeams LevelupTeamEvent or API shape differs; leave unrelated events untouched.
+        } catch (Exception exception) {
+            getLogger().severe("Could not apply configured rank-up XP cost: " + exception.getMessage());
+            try {
+                event.getClass().getMethod("setCancelled", boolean.class).invoke(event, true);
+            } catch (Exception ignored) {
+                // Fail closed where the BetterTeams event exposes cancellation.
+            }
         }
     }
 
