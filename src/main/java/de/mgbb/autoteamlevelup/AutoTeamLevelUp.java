@@ -131,8 +131,6 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 }
 
                 int oldLevel = ((Number) invoke(team, "getLevel")).intValue();
-                int expectedNewLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
-
                 // Run BetterTeams' own RankupCommand for this team instead of
                 // changing its balance, level, or events ourselves.
                 Object teamPlayer = getTeamOwner(team);
