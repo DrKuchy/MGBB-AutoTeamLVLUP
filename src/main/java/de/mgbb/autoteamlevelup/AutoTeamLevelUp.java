@@ -44,7 +44,8 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 intervalSeconds * 20L
         );
 
-        getLogger().info("Enabled. Checking BetterTeams team score every " + intervalSeconds + " seconds.");
+        getLogger().info("Enabled. Checking BetterTeams team money (used as XP) every "
+                + intervalSeconds + " seconds.");
     }
 
     @Override
@@ -113,27 +114,28 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                     break;
                 }
 
-                boolean scoreCost = (Boolean) invoke(nextLevel, "isScoreCost");
-                if (!scoreCost) {
-                    // Automatic progression never spends the team's Vault balance.
+                boolean moneyCost = (Boolean) invoke(nextLevel, "isMoneyCost");
+                if (!moneyCost) {
+                    // MGBB uses the BetterTeams team balance as XP. Score-priced levels are ignored.
                     break;
                 }
 
                 double rawCost = ((Number) invoke(nextLevel, "getCostValue")).doubleValue();
-                if (!Double.isFinite(rawCost) || rawCost <= 0 || rawCost > Integer.MAX_VALUE) {
-                    getLogger().warning("Invalid score price for next level of team "
+                if (!Double.isFinite(rawCost) || rawCost <= 0
+                        || rawCost > Integer.MAX_VALUE || rawCost != Math.rint(rawCost)) {
+                    getLogger().warning("Invalid or non-integer money/XP price for next level of team "
                             + invoke(team, "getName") + ". Skipping.");
                     break;
                 }
 
                 int cost = (int) rawCost;
-                int score = ((Number) invoke(team, "getScore")).intValue();
-                if (rawCost != cost || score < cost) {
+                double money = ((Number) invoke(team, "getMoney")).doubleValue();
+                if (!Double.isFinite(money) || money + 0.000001D < cost) {
                     break;
                 }
 
                 int newLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
-                Object preEvent = createLevelUpEvent(team, currentLevel, newLevel, cost);
+                Object preEvent = createLevelUpEvent(team, currentLevel, newLevel, cost, false);
                 Bukkit.getPluginManager().callEvent((Event) preEvent);
 
                 if ((Boolean) invoke(preEvent, "isCancelled")) {
@@ -145,21 +147,21 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 boolean eventUsesScore = (Boolean) invoke(preEvent, "isScore");
 
                 // Respect modifications made by other plugins listening to BetterTeams' pre-event.
-                if (!eventUsesScore || cost <= 0 || newLevel <= currentLevel
-                        || ((Number) invoke(team, "getScore")).intValue() < cost) {
+                double currentMoney = ((Number) invoke(team, "getMoney")).doubleValue();
+                if (eventUsesScore || cost <= 0 || newLevel <= currentLevel
+                        || !Double.isFinite(currentMoney) || currentMoney + 0.000001D < cost) {
                     getLogger().warning("A BetterTeams level-up listener returned invalid values for team "
                             + invoke(team, "getName") + ". Skipping.");
                     break;
                 }
 
-                invoke(team, "setScore", new Class<?>[]{int.class},
-                        ((Number) invoke(team, "getScore")).intValue() - cost);
+                invoke(team, "setMoney", new Class<?>[]{double.class}, currentMoney - cost);
                 invoke(team, "setLevel", new Class<?>[]{int.class}, newLevel);
 
-                Object postEvent = createPostLevelUpEvent(team, currentLevel, newLevel, cost);
+                Object postEvent = createPostLevelUpEvent(team, currentLevel, newLevel, cost, false);
                 Bukkit.getPluginManager().callEvent((Event) postEvent);
 
-                broadcastLevelUp(team, newLevel);
+                broadcastLevelUp(team, newLevel, cost);
                 levelUps++;
             }
         } catch (Exception exception) {
@@ -175,16 +177,18 @@ public final class AutoTeamLevelUp extends JavaPlugin {
         }
     }
 
-    private Object createLevelUpEvent(Object team, int currentLevel, int newLevel, int cost) throws Exception {
+    private Object createLevelUpEvent(Object team, int currentLevel, int newLevel, int cost,
+                                      boolean scoreCost) throws Exception {
         Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
         Class<?> eventClass = loadBetterTeamsClass("com.booksaw.betterTeams.customEvents.LevelupTeamEvent");
         Constructor<?> constructor = eventClass.getConstructor(
                 teamClass, int.class, int.class, int.class, boolean.class, Player.class
         );
-        return constructor.newInstance(team, currentLevel, newLevel, cost, true, null);
+        return constructor.newInstance(team, currentLevel, newLevel, cost, scoreCost, null);
     }
 
-    private Object createPostLevelUpEvent(Object team, int currentLevel, int newLevel, int cost) throws Exception {
+    private Object createPostLevelUpEvent(Object team, int currentLevel, int newLevel, int cost,
+                                          boolean scoreCost) throws Exception {
         Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
         Class<?> eventClass = loadBetterTeamsClass(
                 "com.booksaw.betterTeams.customEvents.post.PostLevelupTeamEvent"
@@ -192,10 +196,10 @@ public final class AutoTeamLevelUp extends JavaPlugin {
         Constructor<?> constructor = eventClass.getConstructor(
                 teamClass, int.class, int.class, int.class, boolean.class, Player.class
         );
-        return constructor.newInstance(team, currentLevel, newLevel, cost, true, null);
+        return constructor.newInstance(team, currentLevel, newLevel, cost, scoreCost, null);
     }
 
-    private void broadcastLevelUp(Object team, int newLevel) throws Exception {
+    private void broadcastLevelUp(Object team, int newLevel, int cost) throws Exception {
         String template = getConfig().getString(
                 "messages.level-up",
                 "&aTeam &e%team% &ahas automatically reached level &e%level%&a!"
@@ -203,7 +207,9 @@ public final class AutoTeamLevelUp extends JavaPlugin {
 
         String teamName = String.valueOf(invoke(team, "getName"));
         String message = ChatColor.translateAlternateColorCodes('&',
-                template.replace("%team%", teamName).replace("%level%", Integer.toString(newLevel)));
+                template.replace("%team%", teamName)
+                        .replace("%level%", Integer.toString(newLevel))
+                        .replace("%cost%", Integer.toString(cost)));
 
         Object members = invoke(team, "getMembers");
         Object memberList = invoke(members, "getClone");
@@ -217,7 +223,8 @@ public final class AutoTeamLevelUp extends JavaPlugin {
             }
         }
 
-        getLogger().info("Team " + teamName + " automatically reached level " + newLevel + ".");
+        getLogger().info("Team " + teamName + " automatically reached level " + newLevel
+                + " (deducted " + cost + " money/XP).");
     }
 
     private Class<?> loadBetterTeamsClass(String name) throws ClassNotFoundException {
