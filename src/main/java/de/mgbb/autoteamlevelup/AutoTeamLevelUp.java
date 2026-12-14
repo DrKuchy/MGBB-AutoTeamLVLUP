@@ -177,7 +177,7 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 continue;
             }
 
-            Player onlinePlayer = teamPlayer.getPlayer().getPlayer();
+            Player onlinePlayer = teamPlayer.getOnlinePlayer().orElse(null);
             if (onlinePlayer != null && onlinePlayer.isOnline()) {
                 onlinePlayer.sendMessage(message);
             }
