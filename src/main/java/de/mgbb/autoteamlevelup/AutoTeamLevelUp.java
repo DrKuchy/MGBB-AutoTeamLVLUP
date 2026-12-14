@@ -1,1 +1,223 @@
-// Sequential XP-per-level fix pending: this write attempt uses the GitHub-linked account.
+package de.mgbb.autoteamlevelup;
+
+import org.bukkit.Bukkit;
+import org.bukkit.ChatColor;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
+
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+public final class AutoTeamLevelUp extends JavaPlugin {
+
+    private final Map<UUID, Boolean> processingTeams = new ConcurrentHashMap<>();
+    private BukkitTask checkTask;
+    private ClassLoader betterTeamsClassLoader;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        Plugin betterTeams = Bukkit.getPluginManager().getPlugin("BetterTeams");
+        if (betterTeams == null || !betterTeams.isEnabled()) {
+            getLogger().severe("BetterTeams was not found or is disabled. Disabling MGBB-AutoTeamLevelUp.");
+            Bukkit.getPluginManager().disablePlugin(this);
+            return;
+        }
+        betterTeamsClassLoader = betterTeams.getClass().getClassLoader();
+        long intervalSeconds = Math.max(1L, getConfig().getLong("check-interval-seconds", 30L));
+        long startupDelaySeconds = Math.max(0L, getConfig().getLong("startup-delay-seconds", 10L));
+        checkTask = Bukkit.getScheduler().runTaskTimer(this, this::checkAllTeams,
+                startupDelaySeconds * 20L, intervalSeconds * 20L);
+        getLogger().info("Enabled. Checking BetterTeams team money (used as XP) every "
+                + intervalSeconds + " seconds. XP prices are paid separately for every level.");
+    }
+
+    @Override
+    public void onDisable() {
+        if (checkTask != null) {
+            checkTask.cancel();
+            checkTask = null;
+        }
+        processingTeams.clear();
+    }
+
+    private void checkAllTeams() {
+        try {
+            Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
+            Object teamManager = invokeStatic(teamClass, "getTeamManager");
+            Object loadedTeamsObject = invoke(teamManager, "getLoadedTeamListClone");
+            if (!(loadedTeamsObject instanceof Map<?, ?> loadedTeams)) {
+                getLogger().warning("BetterTeams did not return its loaded team map.");
+                return;
+            }
+            for (Object team : loadedTeams.values()) {
+                if (team == null || Boolean.TRUE.equals(invoke(team, "isDisbanded"))) continue;
+                checkTeam(team);
+            }
+        } catch (Exception exception) {
+            getLogger().severe("Could not check BetterTeams teams: " + exception.getMessage());
+            exception.printStackTrace();
+        }
+    }
+
+    private void checkTeam(Object team) {
+        UUID teamId;
+        try {
+            teamId = (UUID) invoke(team, "getID");
+        } catch (Exception exception) {
+            getLogger().warning("Skipping team because its UUID could not be read: " + exception.getMessage());
+            return;
+        }
+        if (processingTeams.putIfAbsent(teamId, Boolean.TRUE) != null) return;
+
+        try {
+            int maxLevelUps = getConfig().getInt("max-level-ups-per-check", 20);
+            int levelUps = 0;
+            double remainingXp = ((Number) invoke(team, "getMoney")).doubleValue();
+            if (!Double.isFinite(remainingXp) || remainingXp < 0) {
+                getLogger().warning("Invalid team XP balance for " + invoke(team, "getName") + ". Skipping.");
+                return;
+            }
+
+            while (!Boolean.TRUE.equals(invoke(team, "isDisbanded"))) {
+                if (maxLevelUps > 0 && levelUps >= maxLevelUps) break;
+
+                int oldLevel = ((Number) invoke(team, "getLevel")).intValue();
+                Class<?> levelManagerClass = loadBetterTeamsClass(
+                        "com.booksaw.betterTeams.team.level.LevelManager");
+                Object nextLevel = invokeStatic(levelManagerClass, "getNextLevel",
+                        new Class<?>[]{int.class}, oldLevel);
+                if (nextLevel == null) break;
+
+                if ((Boolean) invoke(nextLevel, "isScoreCost")) break;
+                double levelXpCost = ((Number) invoke(nextLevel, "getCostValue")).doubleValue();
+                if (!Double.isFinite(levelXpCost) || levelXpCost <= 0) {
+                    getLogger().warning("Invalid XP price for level " + (oldLevel + 1)
+                            + " of team " + invoke(team, "getName") + ". Stopping.");
+                    break;
+                }
+
+                // Check only the immediate next level. Never compare the balance
+                // with a later level's price or jump directly to a target level.
+                if (remainingXp + 0.000001D < levelXpCost) {
+                    getLogger().info("Team " + invoke(team, "getName") + " stays at level " + oldLevel
+                            + ": next level costs " + levelXpCost + " XP; remaining: "
+                            + remainingXp + " XP.");
+                    break;
+                }
+
+                Object teamPlayer = getTeamOwner(team);
+                if (teamPlayer == null) {
+                    getLogger().warning("Cannot rank up team " + invoke(team, "getName")
+                            + ": no team owner entry was found.");
+                    break;
+                }
+
+                Class<?> rankupClass = loadBetterTeamsClass(
+                        "com.booksaw.betterTeams.commands.team.RankupCommand");
+                Object rankupCommand = rankupClass.getConstructor().newInstance();
+                Class<?> teamPlayerClass = loadBetterTeamsClass("com.booksaw.betterTeams.TeamPlayer");
+                Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
+                invoke(rankupCommand, "onCommand",
+                        new Class<?>[]{teamPlayerClass, String.class, String[].class, teamClass},
+                        teamPlayer, "team", new String[0], team);
+
+                int newLevel = ((Number) invoke(team, "getLevel")).intValue();
+                double newBalance = ((Number) invoke(team, "getMoney")).doubleValue();
+
+                // Fail closed: exactly one level must be gained and XP must
+                // actually have been deducted before considering another level.
+                if (newLevel != oldLevel + 1) {
+                    getLogger().warning("Rank-up for " + invoke(team, "getName")
+                            + " did not advance exactly one level (was " + oldLevel
+                            + ", now " + newLevel + "). Stopping.");
+                    break;
+                }
+                if (!Double.isFinite(newBalance) || newBalance < 0 || newBalance >= remainingXp) {
+                    getLogger().severe("Rank-up for " + invoke(team, "getName")
+                            + " advanced to level " + newLevel
+                            + " without a valid XP deduction. Stopping further rank-ups.");
+                    break;
+                }
+
+                int actualCost = (int) Math.round(remainingXp - newBalance);
+                broadcastLevelUp(team, newLevel, actualCost);
+                remainingXp = newBalance;
+                levelUps++;
+            }
+        } catch (Exception exception) {
+            try {
+                getLogger().severe("Automatic level-up failed for team " + invoke(team, "getName")
+                        + ": " + exception.getMessage());
+            } catch (Exception ignored) {
+                getLogger().severe("Automatic level-up failed: " + exception.getMessage());
+            }
+            exception.printStackTrace();
+        } finally {
+            processingTeams.remove(teamId);
+        }
+    }
+
+    private Object getTeamOwner(Object team) throws Exception {
+        Object members = invoke(team, "getMembers");
+        Object memberList = invoke(members, "getClone");
+        if (!(memberList instanceof Iterable<?> iterable)) return null;
+        Class<?> playerRankClass = loadBetterTeamsClass("com.booksaw.betterTeams.PlayerRank");
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        Object ownerRank = Enum.valueOf((Class<? extends Enum>) playerRankClass.asSubclass(Enum.class), "OWNER");
+        for (Object member : iterable) {
+            if (ownerRank.equals(invoke(member, "getRank"))) return member;
+        }
+        return null;
+    }
+
+    private void broadcastLevelUp(Object team, int newLevel, int cost) throws Exception {
+        String template = getConfig().getString("messages.level-up",
+                "&aTeam &e%team% &ahas automatically reached level &e%level%&a!");
+        String teamName = String.valueOf(invoke(team, "getName"));
+        String message = ChatColor.translateAlternateColorCodes('&',
+                template.replace("%team%", teamName)
+                        .replace("%level%", Integer.toString(newLevel))
+                        .replace("%cost%", Integer.toString(cost)));
+        Object members = invoke(team, "getMembers");
+        Object memberList = invoke(members, "getClone");
+        if (memberList instanceof Iterable<?> iterable) {
+            for (Object member : iterable) {
+                Object onlineResult = invoke(member, "getOnlinePlayer");
+                if (onlineResult instanceof Optional<?> optional && optional.isPresent()
+                        && optional.get() instanceof Player player) {
+                    player.sendMessage(message);
+                }
+            }
+        }
+        getLogger().info("Team " + teamName + " automatically reached level " + newLevel
+                + " (deducted " + cost + " money/XP).");
+    }
+
+    private Class<?> loadBetterTeamsClass(String name) throws ClassNotFoundException {
+        return Class.forName(name, true, betterTeamsClassLoader);
+    }
+
+    private Object invokeStatic(Class<?> type, String methodName) throws Exception {
+        return invokeStatic(type, methodName, new Class<?>[0]);
+    }
+
+    private Object invokeStatic(Class<?> type, String methodName, Class<?>[] parameterTypes,
+                                Object... arguments) throws Exception {
+        return type.getMethod(methodName, parameterTypes).invoke(null, arguments);
+    }
+
+    private Object invoke(Object target, String methodName) throws Exception {
+        return invoke(target, methodName, new Class<?>[0]);
+    }
+
+    private Object invoke(Object target, String methodName, Class<?>[] parameterTypes,
+                          Object... arguments) throws Exception {
+        return target.getClass().getMethod(methodName, parameterTypes).invoke(target, arguments);
+    }
+}
