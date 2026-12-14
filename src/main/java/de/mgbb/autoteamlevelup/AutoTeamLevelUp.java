@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.event.Listener {
 
     private final Map<UUID, Boolean> processingTeams = new ConcurrentHashMap<>();
+    private final ThreadLocal<UUID> activeAutomaticRankup = new ThreadLocal<>();
     private BukkitTask checkTask;
     private ClassLoader betterTeamsClassLoader;
 
@@ -133,9 +134,14 @@ public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.even
                 Object rankupCommand = rankupClass.getConstructor().newInstance();
                 Class<?> teamPlayerClass = loadBetterTeamsClass("com.booksaw.betterTeams.TeamPlayer");
                 Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
-                invoke(rankupCommand, "onCommand",
-                        new Class<?>[]{teamPlayerClass, String.class, String[].class, teamClass},
-                        teamPlayer, "team", new String[0], team);
+                activeAutomaticRankup.set(teamId);
+                try {
+                    invoke(rankupCommand, "onCommand",
+                            new Class<?>[]{teamPlayerClass, String.class, String[].class, teamClass},
+                            teamPlayer, "team", new String[0], team);
+                } finally {
+                    activeAutomaticRankup.remove();
+                }
 
                 int newLevel = ((Number) invoke(team, "getLevel")).intValue();
                 double newBalance = ((Number) invoke(team, "getMoney")).doubleValue();
@@ -183,7 +189,12 @@ public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.even
         if (!event.getClass().getName().equals("com.booksaw.betterTeams.customEvents.LevelupTeamEvent")) {
             return;
         }
+        UUID expectedTeamId = activeAutomaticRankup.get();
+        if (expectedTeamId == null) return;
         try {
+            Object eventTeam = event.getClass().getMethod("getTeam").invoke(event);
+            UUID eventTeamId = (UUID) eventTeam.getClass().getMethod("getID").invoke(eventTeam);
+            if (!expectedTeamId.equals(eventTeamId)) return;
             int targetLevel = ((Number) event.getClass().getMethod("getNewLevel").invoke(event)).intValue();
             double configuredCost = getConfig().getDouble("level-costs." + targetLevel, -1.0D);
             if (!Double.isFinite(configuredCost) || configuredCost <= 0 || configuredCost > Integer.MAX_VALUE) {
