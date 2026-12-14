@@ -7,7 +7,6 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
-import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -103,11 +102,6 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                     break;
                 }
                 double levelXpCost = configuredCost;
-                if (!Double.isFinite(levelXpCost) || levelXpCost <= 0) {
-                    getLogger().warning("Invalid XP price for level " + (oldLevel + 1)
-                            + " of team " + invoke(team, "getName") + ". Stopping.");
-                    break;
-                }
 
                 // Check only the immediate next level. Never compare the balance
                 // with a later level's price or jump directly to a target level.
@@ -125,11 +119,6 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                     break;
                 }
 
-                Class<?> rankupClass = loadBetterTeamsClass(
-                        "com.booksaw.betterTeams.commands.team.RankupCommand");
-                Object rankupCommand = rankupClass.getConstructor().newInstance();
-                Class<?> teamPlayerClass = loadBetterTeamsClass("com.booksaw.betterTeams.TeamPlayer");
-                Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
                 performConfiguredRankup(team, teamPlayer, oldLevel, targetLevel, (int) Math.round(levelXpCost));
 
                 int newLevel = ((Number) invoke(team, "getLevel")).intValue();
