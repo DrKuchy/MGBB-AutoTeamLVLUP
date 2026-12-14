@@ -35,12 +35,6 @@
             <version>26.3.build.277-stable</version>
             <scope>provided</scope>
         </dependency>
-        <dependency>
-            <groupId>com.github.booksaw.BetterTeams</groupId>
-            <artifactId>betterteams</artifactId>
-            <version>5.1.9</version>
-            <scope>provided</scope>
-        </dependency>
     </dependencies>
 
     <build>
