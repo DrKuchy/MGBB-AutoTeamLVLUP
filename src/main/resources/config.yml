@@ -5,8 +5,33 @@ check-interval-seconds: 30
 startup-delay-seconds: 10
 
 # Maximum number of level-ups for one team during a single check.
-# A value of 0 means no additional limit (the configured BetterTeams max level still applies).
+# A value of 0 means no additional limit (the BetterTeams max level still applies).
 max-level-ups-per-check: 20
+
+# XP/money costs for each individual rank-up.
+# The key is the TARGET level: "2" means Level 1 -> 2, "3" means Level 2 -> 3, etc.
+# These values override BetterTeams' configured price during the rank-up event.
+# BetterTeams still performs the actual deduction and level update.
+level-costs:
+  "2": 1440
+  "3": 2160
+  "4": 2880
+  "5": 4600
+  "6": 5520
+  "7": 7840
+  "8": 8960
+  "9": 10080
+  "10": 13600
+  "11": 14960
+  "12": 16320
+  "13": 17680
+  "14": 22400
+  "15": 24000
+  "16": 25600
+  "17": 31280
+  "18": 33120
+  "19": 34960
+  "20": 41600
 
 messages:
   level-up: "&aTeam &e%team% &ahas automatically reached level &e%level%&a! XP spent: &e%cost%&a."
