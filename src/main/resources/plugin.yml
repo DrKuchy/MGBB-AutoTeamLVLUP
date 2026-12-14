@@ -1,0 +1,8 @@
+name: MGBB-AutoTeamLevelUp
+version: 1.0.0
+main: de.mgbb.autoteamlevelup.AutoTeamLevelUp
+api-version: '26.3'
+description: Automatically levels up BetterTeams teams when their shared score reaches the configured level price.
+depend:
+  - BetterTeams
+author: MGBB
