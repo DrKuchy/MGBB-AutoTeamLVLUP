@@ -3,12 +3,10 @@ package de.mgbb.autoteamlevelup;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
-import org.bukkit.event.Event;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.Optional;
@@ -114,8 +112,6 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                     break;
                 }
 
-                // Match BetterTeams' own RankupCommand: score-priced levels use score;
-                // every non-score price is paid from the team's money balance.
                 boolean scoreCost = (Boolean) invoke(nextLevel, "isScoreCost");
                 if (scoreCost) {
                     break;
@@ -124,45 +120,45 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 double rawCost = ((Number) invoke(nextLevel, "getCostValue")).doubleValue();
                 if (!Double.isFinite(rawCost) || rawCost <= 0
                         || rawCost > Integer.MAX_VALUE || rawCost != Math.rint(rawCost)) {
-                    getLogger().warning("Invalid or non-integer money/XP price for next level of team "
+                    getLogger().warning("Invalid money/XP price for next level of team "
                             + invoke(team, "getName") + ". Skipping.");
                     break;
                 }
 
-                int cost = (int) rawCost;
                 double money = ((Number) invoke(team, "getMoney")).doubleValue();
-                if (!Double.isFinite(money) || money + 0.000001D < cost) {
+                if (!Double.isFinite(money) || money + 0.000001D < rawCost) {
                     break;
                 }
 
-                int newLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
-                Object preEvent = createLevelUpEvent(team, currentLevel, newLevel, cost, false);
-                Bukkit.getPluginManager().callEvent((Event) preEvent);
+                int oldLevel = ((Number) invoke(team, "getLevel")).intValue();
+                int expectedNewLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
 
-                if ((Boolean) invoke(preEvent, "isCancelled")) {
+                // Run BetterTeams' own RankupCommand for this team instead of
+                // changing its balance, level, or events ourselves.
+                Object teamPlayer = getTeamOwner(team);
+                if (teamPlayer == null) {
+                    getLogger().warning("Cannot rank up team " + invoke(team, "getName")
+                            + ": no team owner entry was found.");
                     break;
                 }
 
-                cost = ((Number) invoke(preEvent, "getCost")).intValue();
-                newLevel = ((Number) invoke(preEvent, "getNewLevel")).intValue();
-                boolean eventUsesScore = (Boolean) invoke(preEvent, "isScore");
+                Class<?> rankupClass = loadBetterTeamsClass(
+                        "com.booksaw.betterTeams.commands.team.RankupCommand"
+                );
+                Object rankupCommand = rankupClass.getConstructor().newInstance();
+                Class<?> teamPlayerClass = loadBetterTeamsClass("com.booksaw.betterTeams.TeamPlayer");
+                Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
+                invoke(rankupCommand, "onCommand",
+                        new Class<?>[]{teamPlayerClass, String.class, String[].class, teamClass},
+                        teamPlayer, "team", new String[0], team);
 
-                // Respect modifications made by other plugins listening to BetterTeams' pre-event.
-                double currentMoney = ((Number) invoke(team, "getMoney")).doubleValue();
-                if (eventUsesScore || cost <= 0 || newLevel <= currentLevel
-                        || !Double.isFinite(currentMoney) || currentMoney + 0.000001D < cost) {
-                    getLogger().warning("A BetterTeams level-up listener returned invalid values for team "
-                            + invoke(team, "getName") + ". Skipping.");
+                int newLevel = ((Number) invoke(team, "getLevel")).intValue();
+                if (newLevel <= oldLevel) {
                     break;
                 }
 
-                invoke(team, "setMoney", new Class<?>[]{double.class}, currentMoney - cost);
-                invoke(team, "setLevel", new Class<?>[]{int.class}, newLevel);
-
-                Object postEvent = createPostLevelUpEvent(team, currentLevel, newLevel, cost, false);
-                Bukkit.getPluginManager().callEvent((Event) postEvent);
-
-                broadcastLevelUp(team, newLevel, cost);
+                int actualCost = (int) Math.round(money - ((Number) invoke(team, "getMoney")).doubleValue());
+                broadcastLevelUp(team, newLevel, actualCost);
                 levelUps++;
             }
         } catch (Exception exception) {
@@ -178,26 +174,24 @@ public final class AutoTeamLevelUp extends JavaPlugin {
         }
     }
 
-    private Object createLevelUpEvent(Object team, int currentLevel, int newLevel, int cost,
-                                      boolean scoreCost) throws Exception {
-        Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
-        Class<?> eventClass = loadBetterTeamsClass("com.booksaw.betterTeams.customEvents.LevelupTeamEvent");
-        Constructor<?> constructor = eventClass.getConstructor(
-                teamClass, int.class, int.class, int.class, boolean.class, Player.class
-        );
-        return constructor.newInstance(team, currentLevel, newLevel, cost, scoreCost, null);
-    }
+    private Object getTeamOwner(Object team) throws Exception {
+        Object members = invoke(team, "getMembers");
+        Object memberList = invoke(members, "getClone");
+        if (!(memberList instanceof Iterable<?> iterable)) {
+            return null;
+        }
 
-    private Object createPostLevelUpEvent(Object team, int currentLevel, int newLevel, int cost,
-                                          boolean scoreCost) throws Exception {
-        Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
-        Class<?> eventClass = loadBetterTeamsClass(
-                "com.booksaw.betterTeams.customEvents.post.PostLevelupTeamEvent"
-        );
-        Constructor<?> constructor = eventClass.getConstructor(
-                teamClass, int.class, int.class, int.class, boolean.class, Player.class
-        );
-        return constructor.newInstance(team, currentLevel, newLevel, cost, scoreCost, null);
+        Class<?> playerRankClass = loadBetterTeamsClass("com.booksaw.betterTeams.PlayerRank");
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        Object ownerRank = Enum.valueOf((Class<? extends Enum>) playerRankClass.asSubclass(Enum.class), "OWNER");
+
+        for (Object member : iterable) {
+            Object rank = invoke(member, "getRank");
+            if (ownerRank.equals(rank)) {
+                return member;
+            }
+        }
+        return null;
     }
 
     private void broadcastLevelUp(Object team, int newLevel, int cost) throws Exception {
