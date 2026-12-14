@@ -1,22 +1,53 @@
 # MGBB-AutoTeamLevelUp
 
-A Paper plugin that automatically ranks up BetterTeams teams when their shared **team money balance** reaches the money price configured for the next BetterTeams level. On MGBB, this balance is used as the team's XP pool.
+A Paper plugin that automatically ranks up BetterTeams teams using their shared **team money balance** as XP.
 
 ## Compatibility
 
 - Paper 26.3
 - Java 25
-- BetterTeams API verified against 5.1.9
+- BetterTeams 5.1.9
 
 ## Behavior
 
-- Reads each loaded team's current level and money balance through BetterTeams.
-- Uses the next-level price configured in BetterTeams. Only prices ending in `m` (money) are eligible; score-priced levels are ignored.
-- Deducts the configured amount from the team's money balance using BetterTeams' `getMoney()` / `setMoney(double)` API.
-- Updates the team level through BetterTeams.
-- Fires BetterTeams' pre- and post-level-up events with the payment type set to money, so other plugins can react or cancel the upgrade.
-- Supports multiple consecutive level-ups when the remaining money/XP can pay for them.
-- Checks loaded teams every 30 seconds by default.
+- Checks each loaded BetterTeams team every 30 seconds by default.
+- Checks only the price of the team's immediate next level.
+- Uses the per-level prices in this plugin's `config.yml`; the target-level keys map to individual upgrades (for example, `"2"` is Level 1 → 2).
+- Deducts the configured amount from team money and updates the level through BetterTeams' level-up event lifecycle.
+- Fires BetterTeams' pre- and post-level-up events so other plugins can cancel or react to upgrades.
+- Re-reads the remaining balance after every upgrade before considering the following level.
+- Never skips levels or treats prices as cumulative thresholds.
+- Stops if the next individual level price cannot be paid.
+- `max-level-ups-per-check` limits how many upgrades one team can receive in a single check.
+
+## XP price configuration
+
+Edit `plugins/MGBB-AutoTeamLevelUp/config.yml`:
+
+```yaml
+level-costs:
+  "2": 1440
+  "3": 2160
+  "4": 2880
+  "5": 4600
+  "6": 5520
+  "7": 7840
+  "8": 8960
+  "9": 10080
+  "10": 13600
+  "11": 14960
+  "12": 16320
+  "13": 17680
+  "14": 22400
+  "15": 24000
+  "16": 25600
+  "17": 31280
+  "18": 33120
+  "19": 34960
+  "20": 41600
+```
+
+The key is the **target level**, and the value is the XP/money cost for that one upgrade. These prices are independent of BetterTeams' own price strings. Changes take effect after a server restart.
 
 ## Build
 
@@ -30,5 +61,3 @@ Open **Actions → Build plugin → latest successful run → Artifacts** and do
 2. Put `MGBB-AutoTeamLevelUp.jar` in the server's `plugins` directory.
 3. Restart the server.
 4. Adjust `plugins/MGBB-AutoTeamLevelUp/config.yml` if required.
-
-The plugin does not modify BetterTeams' configuration or database directly.
