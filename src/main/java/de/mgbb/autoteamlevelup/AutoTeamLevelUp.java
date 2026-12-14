@@ -114,9 +114,10 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                     break;
                 }
 
-                boolean moneyCost = (Boolean) invoke(nextLevel, "isMoneyCost");
-                if (!moneyCost) {
-                    // MGBB uses the BetterTeams team balance as XP. Score-priced levels are ignored.
+                // Match BetterTeams' own RankupCommand: score-priced levels use score;
+                // every non-score price is paid from the team's money balance.
+                boolean scoreCost = (Boolean) invoke(nextLevel, "isScoreCost");
+                if (scoreCost) {
                     break;
                 }
 
