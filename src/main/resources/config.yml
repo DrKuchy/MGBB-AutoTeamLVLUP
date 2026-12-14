@@ -4,13 +4,9 @@ check-interval-seconds: 30
 # Delay after server startup before the first check.
 startup-delay-seconds: 10
 
-# If true, only levels whose BetterTeams price is configured with the 's' suffix
-# (team score) can be purchased automatically. Money levels are never auto-purchased.
-require-score-cost: true
-
 # Maximum number of level-ups for one team during a single check.
 # A value of 0 means no additional limit (the configured BetterTeams max level still applies).
 max-level-ups-per-check: 20
 
 messages:
-  level-up: "&aTeam &e%team% &ahas automatically reached level &e%level%&a!"
+  level-up: "&aTeam &e%team% &ahas automatically reached level &e%level%&a! XP spent: &e%cost%&a."
