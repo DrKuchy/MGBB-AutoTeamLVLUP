@@ -1,21 +1,21 @@
 # MGBB-AutoTeamLevelUp
 
-A small Paper plugin that automatically ranks up BetterTeams teams when their shared **team score** reaches the score price configured for the next BetterTeams level.
+A Paper plugin that automatically ranks up BetterTeams teams when their shared **team money balance** reaches the money price configured for the next BetterTeams level. On MGBB, this balance is used as the team's XP pool.
 
 ## Compatibility
 
 - Paper 26.3
 - Java 25
-- BetterTeams 5.1.9
+- BetterTeams API verified against 5.1.9
 
 ## Behavior
 
-- Reads team score, current level and next-level price through the BetterTeams API.
-- Uses BetterTeams' configured level prices. Only prices ending in `s` (score) are eligible.
-- Deducts the configured score price and updates the team level through the BetterTeams API.
-- Fires BetterTeams' pre- and post-level-up events so other plugins and configured level commands can react.
-- Supports multiple consecutive level-ups when the remaining score can pay for them.
-- Does not spend team money.
+- Reads each loaded team's current level and money balance through BetterTeams.
+- Uses the next-level price configured in BetterTeams. Only prices ending in `m` (money) are eligible; score-priced levels are ignored.
+- Deducts the configured amount from the team's money balance using BetterTeams' `getMoney()` / `setMoney(double)` API.
+- Updates the team level through BetterTeams.
+- Fires BetterTeams' pre- and post-level-up events with the payment type set to money, so other plugins can react or cancel the upgrade.
+- Supports multiple consecutive level-ups when the remaining money/XP can pay for them.
 - Checks loaded teams every 30 seconds by default.
 
 ## Build
