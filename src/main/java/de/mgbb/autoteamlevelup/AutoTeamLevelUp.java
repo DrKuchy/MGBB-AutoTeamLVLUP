@@ -93,7 +93,6 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                         new Class<?>[]{int.class}, oldLevel);
                 if (nextLevel == null) break;
 
-                if ((Boolean) invoke(nextLevel, "isScoreCost")) break;
                 int targetLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
                 double configuredCost = getConfig().getDouble("level-costs." + targetLevel, -1.0D);
                 if (!Double.isFinite(configuredCost) || configuredCost <= 0 || configuredCost > Integer.MAX_VALUE) {
