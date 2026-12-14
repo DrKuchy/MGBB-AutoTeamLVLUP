@@ -2,8 +2,6 @@ package de.mgbb.autoteamlevelup;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -15,17 +13,15 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.event.Listener {
+public final class AutoTeamLevelUp extends JavaPlugin {
 
     private final Map<UUID, Boolean> processingTeams = new ConcurrentHashMap<>();
-    private final ThreadLocal<UUID> activeAutomaticRankup = new ThreadLocal<>();
     private BukkitTask checkTask;
     private ClassLoader betterTeamsClassLoader;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        getServer().getPluginManager().registerEvents(this, this);
         Plugin betterTeams = Bukkit.getPluginManager().getPlugin("BetterTeams");
         if (betterTeams == null || !betterTeams.isEnabled()) {
             getLogger().severe("BetterTeams was not found or is disabled. Disabling MGBB-AutoTeamLevelUp.");
@@ -134,14 +130,7 @@ public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.even
                 Object rankupCommand = rankupClass.getConstructor().newInstance();
                 Class<?> teamPlayerClass = loadBetterTeamsClass("com.booksaw.betterTeams.TeamPlayer");
                 Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
-                activeAutomaticRankup.set(teamId);
-                try {
-                    invoke(rankupCommand, "onCommand",
-                            new Class<?>[]{teamPlayerClass, String.class, String[].class, teamClass},
-                            teamPlayer, "team", new String[0], team);
-                } finally {
-                    activeAutomaticRankup.remove();
-                }
+                performConfiguredRankup(team, teamPlayer, oldLevel, targetLevel, (int) Math.round(levelXpCost));
 
                 int newLevel = ((Number) invoke(team, "getLevel")).intValue();
                 double newBalance = ((Number) invoke(team, "getMoney")).doubleValue();
@@ -180,41 +169,51 @@ public final class AutoTeamLevelUp extends JavaPlugin implements org.bukkit.even
     }
 
     /**
-     * Overrides BetterTeams' rank-up event price with this plugin's configurable
-     * per-level XP price. BetterTeams then performs the actual money deduction,
-     * level update, and post-level-up event as usual.
+     * Executes BetterTeams' normal level-up event lifecycle using this plugin's
+     * configured per-level money/XP cost. This avoids BetterTeams' pre-event
+     * balance check against a potentially different price in its own config.
      */
-    @EventHandler(priority = EventPriority.LOWEST)
-    public void onBetterTeamsLevelUp(org.bukkit.event.Event event) {
-        if (!event.getClass().getName().equals("com.booksaw.betterTeams.customEvents.LevelupTeamEvent")) {
+    private void performConfiguredRankup(Object team, Object teamPlayer, int oldLevel,
+                                         int targetLevel, int configuredCost) throws Exception {
+        Object offlinePlayer = invoke(teamPlayer, "getPlayer");
+        Object commandSender = invoke(offlinePlayer, "getPlayer");
+
+        Class<?> teamClass = loadBetterTeamsClass("com.booksaw.betterTeams.Team");
+        Class<?> playerClass = Player.class;
+        Class<?> preEventClass = loadBetterTeamsClass(
+                "com.booksaw.betterTeams.customEvents.LevelupTeamEvent");
+        Object preEvent = preEventClass
+                .getConstructor(teamClass, int.class, int.class, int.class, boolean.class, playerClass)
+                .newInstance(team, oldLevel, targetLevel, configuredCost, false, commandSender);
+
+        Bukkit.getPluginManager().callEvent((org.bukkit.event.Event) preEvent);
+        if (Boolean.TRUE.equals(invoke(preEvent, "isCancelled"))) {
+            getLogger().info("Rank-up for team " + invoke(team, "getName") + " was cancelled by an event listener.");
             return;
         }
-        UUID expectedTeamId = activeAutomaticRankup.get();
-        if (expectedTeamId == null) return;
-        try {
-            Object eventTeam = event.getClass().getMethod("getTeam").invoke(event);
-            UUID eventTeamId = (UUID) eventTeam.getClass().getMethod("getID").invoke(eventTeam);
-            if (!expectedTeamId.equals(eventTeamId)) return;
-            int targetLevel = ((Number) event.getClass().getMethod("getNewLevel").invoke(event)).intValue();
-            double configuredCost = getConfig().getDouble("level-costs." + targetLevel, -1.0D);
-            if (!Double.isFinite(configuredCost) || configuredCost <= 0 || configuredCost > Integer.MAX_VALUE) {
-                getLogger().warning("Blocked BetterTeams rank-up because level-costs." + targetLevel
-                        + " is missing or invalid in config.yml.");
-                event.getClass().getMethod("setCancelled", boolean.class).invoke(event, true);
-                return;
-            }
-            event.getClass().getMethod("setCost", int.class).invoke(event, (int) Math.round(configuredCost));
-            event.getClass().getMethod("setScore", boolean.class).invoke(event, false);
-        } catch (NoSuchMethodException ignored) {
-            // Not a BetterTeams LevelupTeamEvent or API shape differs; leave unrelated events untouched.
-        } catch (Exception exception) {
-            getLogger().severe("Could not apply configured rank-up XP cost: " + exception.getMessage());
-            try {
-                event.getClass().getMethod("setCancelled", boolean.class).invoke(event, true);
-            } catch (Exception ignored) {
-                // Fail closed where the BetterTeams event exposes cancellation.
-            }
+
+        int finalLevel = ((Number) invoke(preEvent, "getNewLevel")).intValue();
+        int finalCost = ((Number) invoke(preEvent, "getCost")).intValue();
+        boolean scoreCost = Boolean.TRUE.equals(invoke(preEvent, "isScore"));
+        double currentBalance = ((Number) invoke(team, "getMoney")).doubleValue();
+
+        if (finalLevel != oldLevel + 1 || scoreCost || finalCost <= 0
+                || !Double.isFinite(currentBalance) || currentBalance < finalCost) {
+            getLogger().warning("Blocked invalid BetterTeams level-up event for team "
+                    + invoke(team, "getName") + ". Expected exactly level " + (oldLevel + 1)
+                    + " with a payable money/XP cost.");
+            return;
         }
+
+        invoke(team, "setMoney", new Class<?>[]{double.class}, currentBalance - finalCost);
+        invoke(team, "setLevel", new Class<?>[]{int.class}, finalLevel);
+
+        Class<?> postEventClass = loadBetterTeamsClass(
+                "com.booksaw.betterTeams.customEvents.post.PostLevelupTeamEvent");
+        Object postEvent = postEventClass
+                .getConstructor(teamClass, int.class, int.class, int.class, boolean.class, playerClass)
+                .newInstance(team, oldLevel, finalLevel, finalCost, false, commandSender);
+        Bukkit.getPluginManager().callEvent((org.bukkit.event.Event) postEvent);
     }
 
     private Object getTeamOwner(Object team) throws Exception {
