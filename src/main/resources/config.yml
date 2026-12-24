@@ -35,3 +35,6 @@ level-costs:
 
 messages:
   level-up: "&aTeam &e%team% &ahas automatically reached level &e%level%&a! XP spent: &e%cost%&a."
+
+# true = log every check of every team ("stays at level ..."). Only for troubleshooting.
+debug: false

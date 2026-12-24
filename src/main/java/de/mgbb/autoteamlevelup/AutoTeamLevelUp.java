@@ -11,10 +11,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.logging.Level;
 
 public final class AutoTeamLevelUp extends JavaPlugin {
 
     private final Map<UUID, Boolean> processingTeams = new ConcurrentHashMap<>();
+    /** Last problem reported per team, so a lasting problem is logged once instead of on every check. */
+    private final Map<UUID, String> reportedProblems = new ConcurrentHashMap<>();
+    private String reportedGlobalProblem;
     private BukkitTask checkTask;
     private ClassLoader betterTeamsClassLoader;
 
@@ -43,6 +47,22 @@ public final class AutoTeamLevelUp extends JavaPlugin {
             checkTask = null;
         }
         processingTeams.clear();
+        reportedProblems.clear();
+        reportedGlobalProblem = null;
+    }
+
+    /** Logs a problem of one team only if it differs from the one reported last. */
+    private boolean isNewProblem(UUID teamId, String problem) {
+        return !problem.equals(reportedProblems.put(teamId, problem));
+    }
+
+    private void warnOnce(UUID teamId, String problem) {
+        if (isNewProblem(teamId, problem)) getLogger().warning(problem);
+    }
+
+    /** Routine output of every check. Off by default, see "debug" in the config.yml. */
+    private void debug(String message) {
+        if (getConfig().getBoolean("debug", false)) getLogger().info(message);
     }
 
     private void checkAllTeams() {
@@ -51,17 +71,24 @@ public final class AutoTeamLevelUp extends JavaPlugin {
             Object teamManager = invokeStatic(teamClass, "getTeamManager");
             Object loadedTeamsObject = invoke(teamManager, "getLoadedTeamListClone");
             if (!(loadedTeamsObject instanceof Map<?, ?> loadedTeams)) {
-                getLogger().warning("BetterTeams did not return its loaded team map.");
+                reportGlobal("BetterTeams did not return its loaded team map.", null);
                 return;
             }
             for (Object team : loadedTeams.values()) {
                 if (team == null || Boolean.TRUE.equals(invoke(team, "isDisbanded"))) continue;
                 checkTeam(team);
             }
+            reportedGlobalProblem = null;
+            reportedProblems.keySet().retainAll(loadedTeams.keySet());
         } catch (Exception exception) {
-            getLogger().severe("Could not check BetterTeams teams: " + exception.getMessage());
-            exception.printStackTrace();
+            reportGlobal("Could not check BetterTeams teams: " + exception, exception);
         }
+    }
+
+    private void reportGlobal(String problem, Exception exception) {
+        if (problem.equals(reportedGlobalProblem)) return;
+        reportedGlobalProblem = problem;
+        getLogger().log(Level.SEVERE, problem, exception);
     }
 
     private void checkTeam(Object team) {
@@ -69,7 +96,7 @@ public final class AutoTeamLevelUp extends JavaPlugin {
         try {
             teamId = (UUID) invoke(team, "getID");
         } catch (Exception exception) {
-            getLogger().warning("Skipping team because its UUID could not be read: " + exception.getMessage());
+            debug("Skipping team because its UUID could not be read: " + exception);
             return;
         }
         if (processingTeams.putIfAbsent(teamId, Boolean.TRUE) != null) return;
@@ -79,7 +106,7 @@ public final class AutoTeamLevelUp extends JavaPlugin {
             int levelUps = 0;
             double remainingXp = ((Number) invoke(team, "getMoney")).doubleValue();
             if (!Double.isFinite(remainingXp) || remainingXp < 0) {
-                getLogger().warning("Invalid team XP balance for " + invoke(team, "getName") + ". Skipping.");
+                warnOnce(teamId, "Invalid team XP balance for " + invoke(team, "getName") + ". Skipping.");
                 return;
             }
 
@@ -96,7 +123,7 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 int targetLevel = ((Number) invoke(nextLevel, "getLevel")).intValue();
                 double configuredCost = getConfig().getDouble("level-costs." + targetLevel, -1.0D);
                 if (!Double.isFinite(configuredCost) || configuredCost <= 0 || configuredCost > Integer.MAX_VALUE) {
-                    getLogger().warning("Missing or invalid configured XP price for level " + targetLevel
+                    warnOnce(teamId, "Missing or invalid configured XP price for level " + targetLevel
                             + " (team " + invoke(team, "getName") + "). Stopping.");
                     break;
                 }
@@ -105,7 +132,8 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 // Check only the immediate next level. Never compare the balance
                 // with a later level's price or jump directly to a target level.
                 if (remainingXp + 0.000001D < levelXpCost) {
-                    getLogger().info("Team " + invoke(team, "getName") + " stays at level " + oldLevel
+                    reportedProblems.remove(teamId); // nothing wrong, just not enough XP yet
+                    debug("Team " + invoke(team, "getName") + " stays at level " + oldLevel
                             + ": next level costs " + levelXpCost + " XP; remaining: "
                             + remainingXp + " XP.");
                     break;
@@ -113,12 +141,12 @@ public final class AutoTeamLevelUp extends JavaPlugin {
 
                 Object teamPlayer = getTeamOwner(team);
                 if (teamPlayer == null) {
-                    getLogger().warning("Cannot rank up team " + invoke(team, "getName")
+                    warnOnce(teamId, "Cannot rank up team " + invoke(team, "getName")
                             + ": no team owner entry was found.");
                     break;
                 }
 
-                performConfiguredRankup(team, teamPlayer, oldLevel, targetLevel, (int) Math.round(levelXpCost));
+                if (!performConfiguredRankup(teamId, team, teamPlayer, oldLevel, targetLevel, (int) Math.round(levelXpCost))) break;
 
                 int newLevel = ((Number) invoke(team, "getLevel")).intValue();
                 double newBalance = ((Number) invoke(team, "getMoney")).doubleValue();
@@ -142,15 +170,11 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 broadcastLevelUp(team, newLevel, actualCost);
                 remainingXp = newBalance;
                 levelUps++;
+                reportedProblems.remove(teamId);
             }
         } catch (Exception exception) {
-            try {
-                getLogger().severe("Automatic level-up failed for team " + invoke(team, "getName")
-                        + ": " + exception.getMessage());
-            } catch (Exception ignored) {
-                getLogger().severe("Automatic level-up failed: " + exception.getMessage());
-            }
-            exception.printStackTrace();
+            String problem = "Automatic level-up failed for team " + teamId + ": " + exception;
+            if (isNewProblem(teamId, problem)) getLogger().log(Level.SEVERE, problem, exception);
         } finally {
             processingTeams.remove(teamId);
         }
@@ -160,8 +184,10 @@ public final class AutoTeamLevelUp extends JavaPlugin {
      * Executes BetterTeams' normal level-up event lifecycle using this plugin's
      * configured per-level money/XP cost. This avoids BetterTeams' pre-event
      * balance check against a potentially different price in its own config.
+     *
+     * @return false if another plugin cancelled or invalidated the rank-up (already reported)
      */
-    private void performConfiguredRankup(Object team, Object teamPlayer, int oldLevel,
+    private boolean performConfiguredRankup(UUID teamId, Object team, Object teamPlayer, int oldLevel,
                                          int targetLevel, int configuredCost) throws Exception {
         Object offlinePlayer = invoke(teamPlayer, "getPlayer");
         Object commandSender = invoke(offlinePlayer, "getPlayer");
@@ -176,8 +202,10 @@ public final class AutoTeamLevelUp extends JavaPlugin {
 
         Bukkit.getPluginManager().callEvent((org.bukkit.event.Event) preEvent);
         if (Boolean.TRUE.equals(invoke(preEvent, "isCancelled"))) {
-            getLogger().info("Rank-up for team " + invoke(team, "getName") + " was cancelled by an event listener.");
-            return;
+            if (isNewProblem(teamId, "cancelled")) {
+                getLogger().info("Rank-up for team " + invoke(team, "getName") + " was cancelled by an event listener.");
+            }
+            return false;
         }
 
         int finalLevel = ((Number) invoke(preEvent, "getNewLevel")).intValue();
@@ -187,10 +215,10 @@ public final class AutoTeamLevelUp extends JavaPlugin {
 
         if (finalLevel != oldLevel + 1 || scoreCost || finalCost <= 0
                 || !Double.isFinite(currentBalance) || currentBalance < finalCost) {
-            getLogger().warning("Blocked invalid BetterTeams level-up event for team "
+            warnOnce(teamId, "Blocked invalid BetterTeams level-up event for team "
                     + invoke(team, "getName") + ". Expected exactly level " + (oldLevel + 1)
                     + " with a payable money/XP cost.");
-            return;
+            return false;
         }
 
         invoke(team, "setMoney", new Class<?>[]{double.class}, currentBalance - finalCost);
@@ -202,6 +230,7 @@ public final class AutoTeamLevelUp extends JavaPlugin {
                 .getConstructor(teamClass, int.class, int.class, int.class, boolean.class, playerClass)
                 .newInstance(team, oldLevel, finalLevel, finalCost, false, commandSender);
         Bukkit.getPluginManager().callEvent((org.bukkit.event.Event) postEvent);
+        return true;
     }
 
     private Object getTeamOwner(Object team) throws Exception {

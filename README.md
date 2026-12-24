@@ -18,6 +18,7 @@ A Paper plugin that automatically ranks up BetterTeams teams using their shared 
 - Re-reads the remaining balance after every upgrade before considering the following level.
 - Never skips levels or treats prices as cumulative thresholds.
 - Stops if the next individual level price cannot be paid.
+- Logs only real level-ups. A lasting problem (missing price, no owner, cancelled by another plugin) is logged once, not on every check. `debug: true` brings back the output of every check.
 - `max-level-ups-per-check` limits how many upgrades one team can receive in a single check.
 
 ## XP price configuration
